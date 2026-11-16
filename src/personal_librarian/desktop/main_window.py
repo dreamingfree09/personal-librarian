@@ -37,7 +37,8 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from personal_librarian.desktop.quiet_archive import apply_theme, text_label
+from personal_librarian.desktop.quiet_archive import FlowLayout, apply_theme, text_label
+from personal_librarian.desktop.review_widgets import MemberPreview, review_metadata
 from personal_librarian.desktop.services import DesktopDataService
 from personal_librarian.desktop.library_page import LibraryPage
 from personal_librarian.desktop.preferences import (
@@ -77,6 +78,13 @@ class PreviewBinding:
     context_id: int
     physical_instance_id: int
     source_path: str
+
+
+@dataclass(frozen=True, slots=True)
+class ReviewImageRequest:
+    binding: PreviewBinding
+    slot: str
+    serial: int
 
 
 PREVIEW_INSTANCE_ROLE = int(Qt.ItemDataRole.UserRole)
@@ -310,10 +318,13 @@ class OverviewPage(AsyncPage):
 
 
 class ReviewPage(AsyncPage):
+    history_requested = Signal()
+
     def __init__(
         self, service: DesktopDataService, *, similar: bool, preferences: UiPreferences
     ) -> None:
         super().__init__(service)
+        apply_theme(self)
         self.similar = similar
         self.offset = 0
         self.page_size = preferences.page_size
@@ -332,10 +343,18 @@ class ReviewPage(AsyncPage):
         self._detail_generation = 0
         self._pending_detail_request: tuple[int, int] | None = None
         self._preview_generation = 0
+        self._page_generation = 0
+        self._image_serial = 0
+        self._image_requests: dict[str, ReviewImageRequest] = {}
         layout = QVBoxLayout(self)
+        layout.setContentsMargins(24, 20, 24, 16)
+        layout.setSpacing(12)
         title = QLabel("Similar Images" if similar else "Exact Duplicates")
         title.setObjectName("pageTitle")
         layout.addWidget(title)
+        layout.addWidget(text_label(
+            "Explore visual relationships. Each image keeps its own identity." if similar else
+            "One content identity, several copies. Inspect first; every owner choice is explicit.", name="helpText"))
         if similar:
             warning = QLabel(
                 "Similarity evidence keeps content identities distinct and never implies an exact duplicate or automatic canonical choice."
@@ -347,8 +366,14 @@ class ReviewPage(AsyncPage):
             similarity_help.setWordWrap(True)
             similarity_help.setObjectName("helpText")
             similarity_help.setToolTip(SIMILARITY_HELP_TEXT)
+            # Keep threshold guidance available without dominating the image workspace.
+            self.similarity_help = similarity_help
+            similarity_help.hide()
+            help_button = QPushButton("How similarity works")
+            help_button.setCheckable(True)
+            help_button.toggled.connect(similarity_help.setVisible)
             layout.addWidget(similarity_help)
-        controls = QHBoxLayout()
+        controls = FlowLayout()
         controls.addWidget(QLabel("Status"))
         self.status = QComboBox()
         self.status.addItem("All", None)
@@ -383,6 +408,8 @@ class ReviewPage(AsyncPage):
         controls.addWidget(self.next)
         self.page_label = QLabel()
         controls.addWidget(self.page_label)
+        if similar:
+            controls.addWidget(help_button)
         layout.addLayout(controls)
         splitter = QSplitter(Qt.Vertical)
         self.splitter = splitter
@@ -392,28 +419,98 @@ class ReviewPage(AsyncPage):
         self.groups.setEditTriggers(QAbstractItemView.NoEditTriggers)
         self.groups.setAlternatingRowColors(True)
         self.groups.verticalHeader().setVisible(False)
+        self.groups.setAccessibleName("Similar review groups" if similar else "Exact duplicate review groups")
+        self.groups.setMinimumHeight(100)
         self.groups.itemSelectionChanged.connect(self._group_selected)
         splitter.addWidget(self.groups)
         detail_widget = QWidget()
+        detail_widget.setObjectName("archiveCanvas")
         detail_layout = QVBoxLayout(detail_widget)
-        self.context_banner = QLabel()
+        detail_layout.setSpacing(14)
+        self.context_banner = text_label("")
         self.context_banner.setObjectName("exactIdentityBanner" if not similar else "similarityBanner")
         self.context_banner.setWordWrap(True)
         self.context_banner.setVisible(False)
         detail_layout.addWidget(self.context_banner)
-        self.detail_label = QLabel("Select a review group.")
+        self.detail_label = text_label("Select a review group.")
         self.detail_label.setWordWrap(True)
         detail_layout.addWidget(self.detail_label)
+        self.light_table_button = QPushButton("Open Light Table · compare two images")
+        self.light_table_button.setCheckable(True)
+        self.light_table_button.setAccessibleName("Open or close read-only Light Table comparison")
+        self.light_table_button.setVisible(similar)
+        self.light_table_button.setEnabled(False)
+        self.light_table_button.toggled.connect(self._toggle_light_table)
+        detail_layout.addWidget(self.light_table_button, alignment=Qt.AlignLeft)
+        self.standard_preview = QGroupBox("Inspect a file" if similar else "1 · Inspect a copy")
+        preview_layout = QVBoxLayout(self.standard_preview)
+        self.selected_preview = MemberPreview("Selected file", horizontal=True)
+        self.selected_preview.enlarge_requested.connect(lambda: self._enlarge_pane("selected"))
+        preview_layout.addWidget(self.selected_preview)
+        detail_layout.addWidget(self.standard_preview)
+        self.light_table = QGroupBox("Light Table · read-only comparison")
+        self.light_table.setObjectName("lightTable")
+        self.light_table.setStyleSheet("""
+            QGroupBox#lightTable { background: #202D2C; color: #F3F5EE; margin-top: 20px; }
+            QGroupBox#lightTable::title { color: #203C3A; }
+            QGroupBox#lightTable QLabel { color: #F3F5EE; }
+            QGroupBox#lightTable QComboBox { background: #F5F6F3; color: #203C3A; }
+        """)
+        light_layout = QVBoxLayout(self.light_table)
+        light_layout.addWidget(text_label(
+            "A presentation pair only — not a verified relationship, ranking or keeper recommendation. No decisions are recorded."))
+        self.light_group_evidence = text_label("")
+        light_layout.addWidget(self.light_group_evidence)
+        self.member_limits = text_label("")
+        self.member_limits.setAccessibleName("Returned member coverage and limitations")
+        light_layout.addWidget(self.member_limits)
+        pair = QHBoxLayout()
+        self.member_choosers: dict[str, QComboBox] = {}
+        self.member_positions: dict[str, QLabel] = {}
+        self.member_previous: dict[str, QPushButton] = {}
+        self.member_next: dict[str, QPushButton] = {}
+        self.panes = {"selected": self.selected_preview}
+        for slot, name in (("left", "Left"), ("right", "Right")):
+            column = QVBoxLayout()
+            chooser = QComboBox()
+            chooser.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
+            chooser.setMinimumContentsLength(10)
+            chooser.setMinimumWidth(0)
+            chooser.setAccessibleName(f"{name} comparison member")
+            chooser.currentIndexChanged.connect(lambda index, slot=slot: self._comparison_selected(slot, index))
+            self.member_choosers[slot] = chooser
+            column.addWidget(chooser)
+            navigation = FlowLayout()
+            previous, following = QPushButton("Previous"), QPushButton("Next")
+            previous.setAccessibleName(f"Previous {name.lower()} comparison member")
+            following.setAccessibleName(f"Next {name.lower()} comparison member")
+            previous.clicked.connect(lambda checked=False, slot=slot: self._step_comparison(slot, -1))
+            following.clicked.connect(lambda checked=False, slot=slot: self._step_comparison(slot, 1))
+            position = text_label("")
+            navigation.addWidget(previous); navigation.addWidget(position); navigation.addWidget(following)
+            self.member_previous[slot], self.member_next[slot] = previous, following
+            self.member_positions[slot] = position
+            column.addLayout(navigation)
+            pane = MemberPreview(f"{name} comparison file")
+            pane.enlarge_requested.connect(lambda slot=slot: self._enlarge_pane(slot))
+            self.panes[slot] = pane
+            column.addWidget(pane)
+            pair.addLayout(column, 1)
+        light_layout.addLayout(pair)
+        self.light_table.hide()
+        detail_layout.addWidget(self.light_table)
+        detail_layout.addWidget(text_label("Available files · select a row to inspect; selection never records a decision", name="helpText"))
         self.instances = QTableWidget()
         self.instances.setSelectionBehavior(QAbstractItemView.SelectRows)
         self.instances.setSelectionMode(QAbstractItemView.SingleSelection)
         self.instances.setEditTriggers(QAbstractItemView.NoEditTriggers)
         self.instances.setAlternatingRowColors(True)
         self.instances.verticalHeader().setVisible(False)
-        if not similar:
-            three_rows = self.instances.verticalHeader().defaultSectionSize() * 3
-            header = self.instances.horizontalHeader().sizeHint().height()
-            self.instances.setMinimumHeight(header + three_rows + 8)
+        self.instances.setAccessibleName("Returned group files and provenance")
+        three_rows = self.instances.verticalHeader().defaultSectionSize() * 3
+        header = self.instances.horizontalHeader().sizeHint().height()
+        self.instances.setMinimumHeight(header + three_rows + 24)
+        self.instances.setMaximumHeight(230)
         self.instances.itemSelectionChanged.connect(self._instance_selected)
         self.instances.itemDoubleClicked.connect(
             lambda item: QApplication.clipboard().setText(item.text())
@@ -428,6 +525,8 @@ class ReviewPage(AsyncPage):
         self.previews.setMinimumHeight(min(300, self.thumbnail_size + 90))
         self.previews.setMaximumHeight(self.thumbnail_size + 120)
         self.previews.setAccessibleName("Read-only preview evidence")
+        self.preview_limit_label = text_label("Preview strip · up to 12 returned files. Use the table to inspect any returned file.", name="helpText")
+        detail_layout.addWidget(self.preview_limit_label)
         detail_layout.addWidget(self.previews)
         copy_widget = QWidget()
         copy_controls = QHBoxLayout(copy_widget)
@@ -444,17 +543,23 @@ class ReviewPage(AsyncPage):
         copy_controls.addWidget(self.copy_hash_button)
         copy_controls.addStretch()
         detail_layout.addWidget(copy_widget)
-        self.decision_widget = QWidget()
+        self.decision_widget = QGroupBox("2 · Record an explicit owner choice")
         decision_controls = QVBoxLayout(self.decision_widget)
-        decision_controls.setContentsMargins(0, 4, 0, 0)
-        owner_row = QHBoxLayout()
+        decision_controls.addWidget(text_label(
+            "Archival and display/export choices are independent. Nominate first, then approve separately. Nothing moves or gets deleted.", name="helpText"))
+        self.decision_availability = text_label("Checking catalogue health…")
+        decision_controls.addWidget(self.decision_availability)
+        owner_row = FlowLayout()
         self.actor = QLineEdit()
         self.actor.setPlaceholderText("Explicit owner/actor")
         self.reason = QLineEdit()
         self.reason.setPlaceholderText("Optional reason")
+        self.actor.setAccessibleName("Explicit owner or actor for Exact decision")
+        self.reason.setAccessibleName("Optional reason for Exact decision")
         self.scope = QComboBox()
         self.scope.addItem("Archival", "archival")
         self.scope.addItem("Display / export", "display_export")
+        self.scope.setAccessibleName("Independent owner approval scope")
         self.scope.setToolTip(
             "Archival chooses the preferred preservation copy; display/export chooses the copy "
             "preferred for viewing or sharing. They may be different."
@@ -481,19 +586,26 @@ class ReviewPage(AsyncPage):
             owner_row.addWidget(widget)
         owner_row.addStretch()
         decision_controls.addLayout(owner_row)
-        action_row = QHBoxLayout()
+        action_row = FlowLayout()
         action_row.addWidget(QLabel("Nomination"))
         action_row.addWidget(self.nominate_button)
-        action_row.addSpacing(14)
         action_row.addWidget(QLabel("Resolve nomination"))
         for button in (self.approve_button, self.reject_button, self.supersede_button):
             action_row.addWidget(button)
         action_row.addStretch()
         action_row.addWidget(self.abstain_button)
         decision_controls.addLayout(action_row)
+        history_button = QPushButton("View append-only decision history")
+        history_button.clicked.connect(self.history_requested)
+        decision_controls.addWidget(history_button, alignment=Qt.AlignLeft)
         self.decision_widget.setVisible(not similar)
         detail_layout.addWidget(self.decision_widget)
-        splitter.addWidget(detail_widget)
+        self.detail_scroll = QScrollArea()
+        self.detail_scroll.setWidgetResizable(True)
+        self.detail_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.detail_scroll.setWidget(detail_widget)
+        self.detail_scroll.setAccessibleName("Review detail, previews and explicit owner actions")
+        splitter.addWidget(self.detail_scroll)
         saved_splitter = (
             preferences.similar_review_splitter
             if similar
@@ -510,32 +622,70 @@ class ReviewPage(AsyncPage):
         QShortcut(QKeySequence("Alt+Up"), self, activated=lambda: self._move_group(-1))
         QShortcut(QKeySequence("Ctrl+PgDown"), self, activated=self._next)
         QShortcut(QKeySequence("Ctrl+PgUp"), self, activated=self._previous)
-        QShortcut(QKeySequence("Return"), self, activated=self._open_current_preview)
+        strip_return = QShortcut(QKeySequence("Return"), self.previews, activated=self._open_current_preview)
+        strip_return.setContext(Qt.WidgetShortcut)
+        member_return = QShortcut(QKeySequence("Return"), self.instances, activated=self._open_selected_instance)
+        member_return.setContext(Qt.WidgetShortcut)
+        self.previews.itemClicked.connect(lambda item: self.instances.selectRow(self.previews.row(item)))
+        self._update_decision_buttons()
 
     def refresh(self) -> None:
+        self._page_generation += 1
+        generation = self._page_generation
         self._detail_generation += 1
         self._pending_detail_request = None
         self._clear_detail("Loading bounded review page…")
+        self.groups.clearContents()
+        self.groups.setRowCount(0)
+        self.items = []
+        self.previous.setEnabled(False)
+        self.next.setEnabled(False)
+        self.page_label.setText("Loading…")
         if not self.similar:
-            self.run_async(self.service.decision_writes_enabled, self._decision_health_loaded)
+            self._decision_health_loaded(False)
+            self.run_async(lambda: self._read_result(generation, self.service.decision_writes_enabled), self._health_result)
         selected_filter = self.status.currentData()
+        limit, offset = self.page_size, self.offset
         if self.similar:
-            self.run_async(
-                lambda: self.service.similar_reviews(
+            operation = lambda: self.service.similar_reviews(
                     status=None if selected_filter == "large" else selected_filter,
                     large_only=selected_filter == "large",
-                    limit=self.page_size,
-                    offset=self.offset,
-                ),
-                self._groups_loaded,
-            )
+                    limit=limit, offset=offset)
         else:
-            self.run_async(
-                lambda: self.service.exact_reviews(
-                    status=selected_filter, limit=self.page_size, offset=self.offset
-                ),
-                self._groups_loaded,
-            )
+            operation = lambda: self.service.exact_reviews(status=selected_filter, limit=limit, offset=offset)
+        self.run_async(lambda: self._read_result(generation, operation), self._page_result)
+
+    @staticmethod
+    def _read_result(request: object, operation: Callable[[], Any]) -> tuple:
+        try:
+            return request, operation(), None
+        except Exception as exc:
+            return request, None, str(exc)
+
+    def _page_result(self, result: tuple) -> None:
+        generation, report, error = result
+        if generation != self._page_generation:
+            return
+        if error is not None:
+            self.page_label.setText("Unavailable")
+            self._clear_detail(f"Review page unavailable: {error}")
+            return
+        self._groups_loaded(report)
+
+    def _health_result(self, result: tuple) -> None:
+        generation, enabled, error = result
+        if generation == self._page_generation:
+            self._decision_health_loaded(error is None and bool(enabled))
+
+    def _detail_result(self, result: tuple) -> None:
+        request, detail, error = result
+        if request != self._pending_detail_request:
+            return
+        if error is not None:
+            self._pending_detail_request = None
+            self._clear_detail(f"Group detail unavailable: {error}")
+            return
+        self._detail_loaded(detail, request)
 
     def _decision_health_loaded(self, enabled: bool) -> None:
         self.writes_enabled = bool(enabled)
@@ -598,7 +748,7 @@ class ReviewPage(AsyncPage):
         self.previous.setEnabled(self.offset > 0)
         self.next.setEnabled(self.offset + self.page_size < total)
         if self.detail is None:
-            self.detail_label.setText("Select a review group.")
+            self.detail_label.setText("Select a review group." if total else "No review groups match this filter. Try another status.")
 
     def _group_selected(self) -> None:
         row = self.groups.currentRow()
@@ -611,12 +761,21 @@ class ReviewPage(AsyncPage):
         self._clear_detail("Loading group detail…")
         operation = self.service.similar_detail if self.similar else self.service.exact_detail
         self.run_async(
-            lambda: operation(context_id),
-            lambda detail, request=request: self._detail_loaded(detail, request),
+            lambda: self._read_result(request, lambda: operation(context_id)),
+            self._detail_result,
         )
 
     def _clear_detail(self, message: str) -> None:
         self._preview_generation += 1
+        self._image_requests.clear()
+        self.light_table_button.setChecked(False)
+        self.light_table_button.setEnabled(False)
+        for pane in self.panes.values():
+            pane.clear()
+        for chooser in self.member_choosers.values():
+            chooser.blockSignals(True)
+            chooser.clear()
+            chooser.blockSignals(False)
         self.detail = None
         self.preview_items = []
         self.instances.clearContents()
@@ -626,6 +785,7 @@ class ReviewPage(AsyncPage):
         self.copy_path_button.setEnabled(False)
         self.copy_hash_button.setEnabled(False)
         self.detail_label.setText(message)
+        self._update_decision_buttons()
 
     def _detail_loaded(
         self,
@@ -638,6 +798,7 @@ class ReviewPage(AsyncPage):
         ):
             return
         self._pending_detail_request = None
+        self._clear_detail("Loading returned files…")
         self.detail = detail
         self._preview_generation += 1
         preview_generation = self._preview_generation
@@ -677,6 +838,8 @@ class ReviewPage(AsyncPage):
             "Filename", "Source", "Size", "Modified", "Archival", "Display",
             "Instance ID", "Content ID", "SHA-256", "Current path", "Raw path", "Type", "Created",
         ]
+        included = [i for i in range(len(columns)) if not self.similar or i not in (4, 5)]
+        columns = [columns[i] for i in included]
         self.instances.setColumnCount(len(columns))
         self.instances.setHorizontalHeaderLabels(columns)
         self.instances.setRowCount(len(rows))
@@ -690,32 +853,33 @@ class ReviewPage(AsyncPage):
                 item["current_observed_path"], item["raw_relative_path"], item["extension"],
                 display_timestamp(item["observed_created_at"]),
             )
-            for column, value in enumerate(values):
+            for column, original in enumerate(included):
+                value = values[original]
                 cell = QTableWidgetItem(str(value or "—"))
                 raw_tooltip = (
-                    str(item["observed_modified_at"] or "") if column == 3 else
-                    str(item["observed_created_at"] or "") if column == 12 else
+                    str(item["observed_modified_at"] or "") if original == 3 else
+                    str(item["observed_created_at"] or "") if original == 12 else
                     str(value or "")
                 )
                 cell.setToolTip(raw_tooltip)
-                if column >= 6:
+                if original >= 6:
                     cell.setForeground(QColor("#666666"))
                 self.instances.setItem(row_index, column, cell)
         detail_header = self.instances.horizontalHeader()
         detail_header.setSectionResizeMode(QHeaderView.Interactive)
         detail_header.setSectionResizeMode(0, QHeaderView.Stretch)
-        for column in (1, 2, 3, 4, 5, 6, 7, 11, 12):
-            detail_header.setSectionResizeMode(column, QHeaderView.ResizeToContents)
-        self.instances.setColumnWidth(8, 150)
-        self.instances.setColumnWidth(9, 220)
-        self.instances.setColumnWidth(10, 220)
+        for column, original in enumerate(included):
+            if original in (1, 2, 3, 4, 5, 6, 7, 11, 12):
+                detail_header.setSectionResizeMode(column, QHeaderView.ResizeToContents)
+            elif original in (8, 9, 10):
+                self.instances.setColumnWidth(column, 150 if original == 8 else 220)
         self.previews.clear()
         self.preview_items = rows[:12]
         for item in self.preview_items:
             label = QListWidgetItem(preview_caption(item))
             path = str(item["current_observed_path"] or "")
             label.setToolTip(
-                metadata_summary(item)
+                "\n\n".join(review_metadata(item, similar=self.similar))
                 + f"\nInstance: {item['physical_instance_id']}\nPath: {path or 'Unavailable'}"
             )
             binding = PreviewBinding(
@@ -740,6 +904,35 @@ class ReviewPage(AsyncPage):
                 )
                 task.signals.loaded.connect(self._thumbnail_loaded)
                 self.pool.start(task)
+        self.instances.clearSelection()
+        self.instances.setCurrentCell(-1, -1)
+        self.light_table_button.setEnabled(self.similar and len(rows) >= 2)
+        if self.similar:
+            returned_contents = len({item["content_identity_id"] for item in rows})
+            total_contents = detail.get("unique_contents", "unknown")
+            self.member_limits.setText(
+                f"{len(rows)} returned files · {returned_contents} represented content identities "
+                f"of {total_contents} reported. Only returned files are available here; "
+                "no additional members are fetched or preloaded."
+            )
+            relationships = detail.get("relationships", [])
+            ranges = []
+            for key, label in (("phash_distance", "pHash"), ("dhash_distance", "dHash")):
+                values = [r[key] for r in relationships if r.get(key) is not None]
+                ranges.append(f"{label} {min(values)}–{max(values)}" if values else f"{label} unavailable")
+            self.detail_label.setText(self.detail_label.text() + "\n" + " · ".join(ranges) +
+                f" · {owner_state_label(detail.get('review_tier', 'unavailable'))}\n"
+                f"Analysis: {detail.get('analysis_algorithm') or 'unavailable'} "
+                f"{detail.get('analysis_version') or ''} · run {detail.get('analysis_run_id', 'unavailable')}")
+            self.light_group_evidence.setText(self.detail_label.text())
+            for chooser in self.member_choosers.values():
+                chooser.blockSignals(True)
+                for item in rows:
+                    chooser.addItem(
+                        f"{item_filename(item)} · {item['source']} · instance {item['physical_instance_id']}",
+                        int(item["physical_instance_id"]))
+                chooser.setCurrentIndex(-1)
+                chooser.blockSignals(False)
         self._update_decision_buttons()
 
     def _thumbnail_loaded(self, token: object, image: object, error: str) -> None:
@@ -748,11 +941,12 @@ class ReviewPage(AsyncPage):
         item = self._preview_widget_for_binding(token)
         if item is None:
             return
-        if not image.isNull():
+        if not error and not image.isNull():
             item.setIcon(QIcon(QPixmap.fromImage(image)))
-        elif error:
+        else:
+            item.setIcon(QIcon())
             item.setText(item.text() + "\nPreview unavailable")
-            item.setToolTip(error)
+            item.setToolTip(item.toolTip() + "\n" + (error or "No decoded preview"))
 
     def _binding_is_current(self, binding: PreviewBinding) -> bool:
         return bool(
@@ -816,12 +1010,119 @@ class ReviewPage(AsyncPage):
         )
 
     def _instance_selected(self) -> None:
+        self._image_requests.pop("dialog", None)
         row = self.instances.currentRow()
         self.copy_path_button.setEnabled(row >= 0)
         self.copy_hash_button.setEnabled(row >= 0)
         if 0 <= row < self.previews.count():
             self.previews.setCurrentRow(row)
+        else:
+            self.previews.setCurrentRow(-1)
+        selected = self._selected_instance()
+        if selected is not None:
+            self._request_pane("selected", selected)
+        else:
+            self._image_requests.pop("selected", None)
+            self.selected_preview.clear()
         self._update_decision_buttons()
+
+    def _toggle_light_table(self, enabled: bool) -> None:
+        self._image_requests.pop("dialog", None)
+        enabled = bool(enabled and self.similar and self.detail and
+                       len(self.detail["physical_instances"]) >= 2)
+        self.light_table.setVisible(enabled)
+        self.standard_preview.setVisible(not enabled)
+        if enabled:
+            self._quiet_splitter_sizes = self.splitter.sizes()
+        self.groups.setVisible(not enabled)
+        self.context_banner.setVisible(not enabled and self.detail is not None)
+        self.detail_label.setVisible(not enabled)
+        if not enabled and hasattr(self, "_quiet_splitter_sizes"):
+            self.splitter.setSizes(self._quiet_splitter_sizes)
+        self.detail_scroll.verticalScrollBar().setValue(0)
+        self.light_table_button.setText("Return to Quiet Archive" if enabled else "Open Light Table · compare two images")
+        for slot in ("left", "right"):
+            self._image_requests.pop(slot, None)
+            self.panes[slot].clear()
+        if enabled:
+            # Display order is not a ranking or an owner choice. Only these two
+            # selected files are decoded, never the full returned membership.
+            for slot, index in (("left", 0), ("right", 1)):
+                chooser = self.member_choosers[slot]
+                if chooser.currentIndex() < 0:
+                    chooser.setCurrentIndex(index)
+                else:
+                    self._comparison_selected(slot, chooser.currentIndex())
+
+    def saved_splitter_sizes(self) -> list[int]:
+        if self.light_table_button.isChecked() and hasattr(self, "_quiet_splitter_sizes"):
+            return self._quiet_splitter_sizes
+        return self.splitter.sizes()
+
+    def _step_comparison(self, slot: str, delta: int) -> None:
+        chooser = self.member_choosers[slot]
+        chooser.setCurrentIndex(bounded_row(chooser.currentIndex(), chooser.count(), delta))
+
+    def _comparison_selected(self, slot: str, index: int) -> None:
+        if self.detail is None or not self.light_table_button.isChecked():
+            return
+        rows = self.detail["physical_instances"]
+        if not 0 <= index < len(rows):
+            return
+        self.member_positions[slot].setText(f"{index + 1} / {len(rows)}")
+        self.member_previous[slot].setEnabled(index > 0)
+        self.member_next[slot].setEnabled(index + 1 < len(rows))
+        self._request_pane(slot, rows[index])
+
+    def _image_request(self, slot: str, item: dict[str, Any]) -> ReviewImageRequest:
+        self._image_serial += 1
+        binding = PreviewBinding(self._preview_generation, str(self.detail["context_type"]),
+                                 int(self.detail["context_id"]), int(item["physical_instance_id"]),
+                                 str(item.get("current_observed_path") or ""))
+        token = ReviewImageRequest(binding, slot, self._image_serial)
+        self._image_requests[slot] = token
+        return token
+
+    def _request_item(self, token: object) -> dict[str, Any] | None:
+        if not isinstance(token, ReviewImageRequest):
+            return None
+        if self._image_requests.get(token.slot) != token or not self._binding_is_current(token.binding):
+            return None
+        return next((item for item in self.detail["physical_instances"]
+                     if int(item["physical_instance_id"]) == token.binding.physical_instance_id
+                     and str(item.get("current_observed_path") or "") == token.binding.source_path), None)
+
+    def _request_pane(self, slot: str, item: dict[str, Any]) -> None:
+        token = self._image_request(slot, item)
+        pane = self.panes[slot]
+        pane.loading(item, similar=self.similar)
+        if not token.binding.source_path:
+            pane.loaded(pane.image, "No current path is available")
+            return
+        task = ThumbnailTask(self.detail_thumbnail_service, token.binding.source_path,
+                             item["content_identity_key"], token, token.binding.physical_instance_id)
+        task.signals.loaded.connect(self._pane_loaded)
+        self.pool.start(task)
+
+    def _pane_loaded(self, token: object, image: object, error: str) -> None:
+        if self._request_item(token) is None or token.slot not in self.panes:
+            return
+        self.panes[token.slot].loaded(image, error)
+
+    def _enlarge_pane(self, slot: str) -> None:
+        token = self._image_requests.get(slot)
+        item = self._request_item(token)
+        pane = self.panes[slot]
+        if item is None or pane.image.isNull():
+            return
+        primary, technical = review_metadata(item, similar=self.similar)
+        ImageViewerDialog(pane.image, primary, technical, self).exec()
+
+    def hideEvent(self, event: object) -> None:
+        # Invalidate delayed enlarged/two-up callbacks when this page/window is
+        # left or closed. Existing task ownership and shutdown remain unchanged.
+        self._image_requests.clear()
+        super().hideEvent(event)
 
     def _selected_instance(self) -> dict[str, Any] | None:
         if self.detail is None:
@@ -838,6 +1139,10 @@ class ReviewPage(AsyncPage):
     def _update_decision_buttons(self) -> None:
         if self.similar:
             return
+        self.decision_availability.setText(
+            "Catalogue health permits explicit owner decisions. Selecting a copy alone records nothing."
+            if self.writes_enabled else "Owner decisions unavailable until catalogue health permits writes. Inspection remains read-only."
+        )
         selected = self._selected_instance()
         scope = self._scope_state()
         pending = [] if scope is None else scope["pending_nominations"]
@@ -946,46 +1251,41 @@ class ReviewPage(AsyncPage):
     def _open_preview_index(self, index: int) -> None:
         if not 0 <= index < len(self.preview_items):
             return
-        item = self.preview_items[index]
+        self._open_item_preview(self.preview_items[index])
+
+    def _open_selected_instance(self) -> None:
+        item = self._selected_instance()
+        if item is not None:
+            self._open_item_preview(item)
+
+    def _open_item_preview(self, item: dict[str, Any]) -> None:
         path = item.get("current_observed_path")
         if not path:
             self.show_error("The selected physical representation is unavailable.")
             return
         self.detail_label.setText("Loading enlarged read-only preview…")
-        binding = PreviewBinding(
-            generation=self._preview_generation,
-            context_type=str(self.detail["context_type"]),
-            context_id=int(self.detail["context_id"]),
-            physical_instance_id=int(item["physical_instance_id"]),
-            source_path=str(path),
-        )
+        token = self._image_request("dialog", item)
         task = ThumbnailTask(
             self.detail_thumbnail_service,
             str(path),
             item["content_identity_key"],
-            binding,
-            binding.physical_instance_id,
+            token,
+            token.binding.physical_instance_id,
         )
         task.signals.loaded.connect(self._large_preview_loaded)
         self.pool.start(task)
 
     def _large_preview_loaded(self, token: object, image: object, error: str) -> None:
-        if not isinstance(token, PreviewBinding) or not self._binding_is_current(token):
+        if not isinstance(token, ReviewImageRequest) or token.slot != "dialog":
             return
-        selected = next(
-            (
-                item for item in self.preview_items
-                if int(item["physical_instance_id"]) == token.physical_instance_id
-                and str(item.get("current_observed_path") or "") == token.source_path
-            ),
-            None,
-        )
+        selected = self._request_item(token)
         if selected is None:
             return
+        self._image_requests.pop("dialog", None)
         if error or image.isNull():
             self.show_error(error or "The selected preview could not be decoded.")
             return
-        primary, technical = metadata_blocks(selected)
+        primary, technical = review_metadata(selected, similar=self.similar)
         dialog = ImageViewerDialog(image, primary, technical, self)
         dialog.exec()
 
@@ -1247,6 +1547,7 @@ class MainWindow(QMainWindow):
             BackupPage(service),
         ]
         self.pages[0].navigate_requested.connect(self.navigation.setCurrentRow)
+        self.exact_page.history_requested.connect(lambda: self.navigation.setCurrentRow(4))
         self.pages[0].library_requested.connect(self._open_library)
         for page in self.pages:
             self.stack.addWidget(page)
@@ -1286,9 +1587,9 @@ class MainWindow(QMainWindow):
     def _section_changed(self, index: int) -> None:
         if index < 0:
             return
-        # Only the two responsive prototype pages may ignore hidden pages' size
+        # Responsive prototype pages may ignore hidden pages' size
         # hints. Keep legacy pages' normal minimum sizing when they are active.
-        policy = QSizePolicy.Ignored if index in (0, 1) else QSizePolicy.Preferred
+        policy = QSizePolicy.Ignored if index in (0, 1, 2, 3) else QSizePolicy.Preferred
         self.stack.setSizePolicy(policy, policy)
         self.stack.setCurrentIndex(index)
         self.statusBar().showMessage(
@@ -1336,9 +1637,9 @@ class MainWindow(QMainWindow):
         self.preferences.thumbnail_size = self.exact_page.thumbnail_size
         self.preferences.window_geometry = bytes(self.saveGeometry().toBase64()).decode("ascii")
         self.preferences.shell_splitter = self.shell.sizes()
-        self.preferences.review_splitter = self.exact_page.splitter.sizes()
-        self.preferences.exact_review_splitter = self.exact_page.splitter.sizes()
-        self.preferences.similar_review_splitter = self.similar_page.splitter.sizes()
+        self.preferences.review_splitter = self.exact_page.saved_splitter_sizes()
+        self.preferences.exact_review_splitter = self.exact_page.saved_splitter_sizes()
+        self.preferences.similar_review_splitter = self.similar_page.saved_splitter_sizes()
         self.preferences.last_actor = self.pages[1].actor.text().strip()
         self.preferences.library_tab = self.pages[1].tabs.currentIndex()
         self.preferences.last_year = self.pages[1].current_year
