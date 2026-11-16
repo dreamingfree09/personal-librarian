@@ -83,10 +83,11 @@
     },
     {
       "label": "SYNTHETIC OFFSCREEN QT - NOT INTERACTIVE/PACKAGED ACCEPTANCE",
-      "source_head": "366e3fd126192b7be67ecde21dd8cea8fe6b7d99",
+      "source_head": "ddb5a51a45a71f2511f8abfc34826d78fc2a52cd",
       "source_dirty": true,
+      "detail_delivery": "normal asynchronous Qt review workflow",
       "source_file_hashes": {
-        "src\\personal_librarian\\desktop\\main_window.py": "098949f389645bcc50d59f006549776ceea2bc1f7e01b4d9355c86bbe02d53f0"
+        "src\\personal_librarian\\desktop\\main_window.py": "8bb07087bb3e147e058aa207ec3092ab3bb1b66cc3eb9b2d2d0ea5a1b53bcc6e"
       },
       "python": "3.13.1",
       "pyside": "6.11.2",
@@ -186,7 +187,7 @@
             1920,
             1080
           ],
-          "sha256": "4e770458dfe37a572be3c479c8f1d24dfbd861d3856d16064f1dcb120b46c679",
+          "sha256": "6c9a9e50437cc72b1f3972d251389c9e78bb9a42fd58c15bae79005320a3dfb9",
           "preview_bindings_valid": true,
           "returned_files": 2,
           "thumbnail_count": 2

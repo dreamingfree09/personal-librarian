@@ -401,6 +401,19 @@ class ReviewPresentationTests(unittest.TestCase):
         self.assertIsNone(page._request_item(token))
         self.assertTrue(page.selected_preview.image.isNull())
 
+    def test_hiding_and_restoring_page_keeps_completed_preview_enlargement_available(self):
+        page = self.page(); page._detail_loaded(self.detail())
+        page.resize(1040, 840); page.show(); self.app.processEvents()
+        page.instances.selectRow(0)
+        token = page._image_requests["selected"]
+        page._pane_loaded(token, self.image(), "")
+        page.hide(); self.app.processEvents()
+        page.show(); self.app.processEvents()
+        self.assertTrue(page.selected_preview.enlarge_button.isEnabled())
+        with mock.patch("personal_librarian.desktop.main_window.ImageViewerDialog") as viewer:
+            page.selected_preview.enlarge_button.click()
+            viewer.assert_called_once()
+
     def test_real_invalid_preview_path_fails_closed_without_other_image(self):
         detail = self.detail(True)
         detail["physical_instances"][0]["current_observed_path"] = str(Path(self.temp.name) / "missing.png")

@@ -1119,10 +1119,17 @@ class ReviewPage(AsyncPage):
         ImageViewerDialog(pane.image, primary, technical, self).exec()
 
     def hideEvent(self, event: object) -> None:
-        # Invalidate delayed enlarged/two-up callbacks when this page/window is
-        # left or closed. Existing task ownership and shutdown remain unchanged.
-        self._image_requests.clear()
+        # Leaving a page must not open a delayed modal viewer. Keep valid pane
+        # bindings for ordinary hide/restore; closing separately invalidates all.
+        self._image_requests.pop("dialog", None)
         super().hideEvent(event)
+
+    def discard_preview_requests(self) -> None:
+        self._image_requests.clear()
+
+    def closeEvent(self, event: object) -> None:
+        self.discard_preview_requests()
+        super().closeEvent(event)
 
     def _selected_instance(self) -> dict[str, Any] | None:
         if self.detail is None:
@@ -1632,6 +1639,8 @@ class MainWindow(QMainWindow):
         self.health_label.setStyleSheet(f"font-weight: 600; color: {colour};")
 
     def closeEvent(self, event: object) -> None:
+        self.exact_page.discard_preview_requests()
+        self.similar_page.discard_preview_requests()
         self.preferences.last_section = self.navigation.currentRow()
         self.preferences.page_size = self.exact_page.page_size
         self.preferences.thumbnail_size = self.exact_page.thumbnail_size
