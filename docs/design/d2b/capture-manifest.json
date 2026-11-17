@@ -1,0 +1,231 @@
+{
+  "kind": "synthetic offscreen Qt only",
+  "captures": [
+    {
+      "label": "SYNTHETIC OFFSCREEN QT - NOT INTERACTIVE/PACKAGED ACCEPTANCE",
+      "source_head": "366e3fd126192b7be67ecde21dd8cea8fe6b7d99",
+      "source_dirty": false,
+      "detail_delivery": "direct synthetic service projection - baseline presentation only",
+      "source_file_hashes": {
+        "src\\personal_librarian\\desktop\\main_window.py": "72817d87475f51c000ec30fb657b4ad07b739ea10458f62d548ecacd41becbe8"
+      },
+      "python": "3.13.1",
+      "pyside": "6.11.2",
+      "catalogue_unchanged": true,
+      "records": [
+        {
+          "file": "before-exact-standard-1040.png",
+          "window": [
+            1040,
+            840
+          ],
+          "sha256": "37fdf4a84575e89249d141e71eaacc59e4bd55783d63a7d3c4932a2c59c6e36c",
+          "preview_bindings_valid": true,
+          "returned_files": 2,
+          "thumbnail_count": 2
+        },
+        {
+          "file": "before-similar-standard-1040.png",
+          "window": [
+            1040,
+            840
+          ],
+          "sha256": "d96a07069dc9b9872fa89d84ad7483d76020c275cd6cc61f3b9af98b7f9a58f5",
+          "preview_bindings_valid": true,
+          "returned_files": 3,
+          "thumbnail_count": 3
+        },
+        {
+          "file": "before-exact-standard-1280.png",
+          "window": [
+            1280,
+            840
+          ],
+          "sha256": "0c404e2769f58f72ea689591823fdfadbd31cf4ca21462bac54907469804b21c",
+          "preview_bindings_valid": true,
+          "returned_files": 2,
+          "thumbnail_count": 2
+        },
+        {
+          "file": "before-similar-standard-1280.png",
+          "window": [
+            1280,
+            840
+          ],
+          "sha256": "3cc7f0ce859b4bd48f3ad3229f4d248c083590dd4ad3b9f784af51e8da221ae2",
+          "preview_bindings_valid": true,
+          "returned_files": 3,
+          "thumbnail_count": 3
+        },
+        {
+          "file": "before-exact-standard-1920.png",
+          "window": [
+            1920,
+            1080
+          ],
+          "sha256": "3b20ecfc75a5a6283c98e874f743e1a198e4a3af254856b5d5f585176fd3f798",
+          "preview_bindings_valid": true,
+          "returned_files": 2,
+          "thumbnail_count": 2
+        },
+        {
+          "file": "before-similar-standard-1920.png",
+          "window": [
+            1920,
+            1080
+          ],
+          "sha256": "a7bba550071e668929dec7652f8f73a8133e9c4e1e557a9fd45be7be3ee8a273",
+          "preview_bindings_valid": true,
+          "returned_files": 3,
+          "thumbnail_count": 3
+        }
+      ]
+    },
+    {
+      "label": "SYNTHETIC OFFSCREEN QT - NOT INTERACTIVE/PACKAGED ACCEPTANCE",
+      "source_head": "ddb5a51a45a71f2511f8abfc34826d78fc2a52cd",
+      "source_dirty": true,
+      "detail_delivery": "normal asynchronous Qt review workflow",
+      "source_file_hashes": {
+        "src\\personal_librarian\\desktop\\main_window.py": "8bb07087bb3e147e058aa207ec3092ab3bb1b66cc3eb9b2d2d0ea5a1b53bcc6e"
+      },
+      "python": "3.13.1",
+      "pyside": "6.11.2",
+      "catalogue_unchanged": true,
+      "records": [
+        {
+          "file": "after-exact-standard-1040.png",
+          "window": [
+            1040,
+            840
+          ],
+          "sha256": "a7c24522ef2daca8a6be523287628090992d87272ff629aef5e802c77967496d",
+          "preview_bindings_valid": true,
+          "returned_files": 2,
+          "thumbnail_count": 2
+        },
+        {
+          "file": "after-exact-owner-actions-1040.png",
+          "window": [
+            1040,
+            840
+          ],
+          "sha256": "762e806e04b2f9801e11ea4e26ad7debe2a66d8e0c52e9c53e5966d50efb05c5",
+          "preview_bindings_valid": true,
+          "returned_files": 2,
+          "thumbnail_count": 2
+        },
+        {
+          "file": "after-similar-standard-1040.png",
+          "window": [
+            1040,
+            840
+          ],
+          "sha256": "e5876223bdff276ef86f0bc29bb216d1036ce1df1721bbd957486cf32d62371e",
+          "preview_bindings_valid": true,
+          "returned_files": 3,
+          "thumbnail_count": 3
+        },
+        {
+          "file": "after-similar-light-table-1040.png",
+          "window": [
+            1040,
+            840
+          ],
+          "sha256": "4f977eec7f9a8aafda91d0c8782993ef601797d625b52484d1a7b6b8751b4eda",
+          "preview_bindings_valid": true,
+          "returned_files": 3,
+          "thumbnail_count": 3
+        },
+        {
+          "file": "after-exact-standard-1280.png",
+          "window": [
+            1280,
+            840
+          ],
+          "sha256": "6646a35381f22c6a8544d5c26e8eff9529e7f8fc880cfbbc58012ded42ad9f6d",
+          "preview_bindings_valid": true,
+          "returned_files": 2,
+          "thumbnail_count": 2
+        },
+        {
+          "file": "after-exact-owner-actions-1280.png",
+          "window": [
+            1280,
+            840
+          ],
+          "sha256": "5abd1c974edad3c8afd02cdbda145881ddfb2f20c02040b57de6f84e731574b8",
+          "preview_bindings_valid": true,
+          "returned_files": 2,
+          "thumbnail_count": 2
+        },
+        {
+          "file": "after-similar-standard-1280.png",
+          "window": [
+            1280,
+            840
+          ],
+          "sha256": "726c291a7bc0c10b7c905954ecdb5547839affe8643ea04ecba4be85b604c65c",
+          "preview_bindings_valid": true,
+          "returned_files": 3,
+          "thumbnail_count": 3
+        },
+        {
+          "file": "after-similar-light-table-1280.png",
+          "window": [
+            1280,
+            840
+          ],
+          "sha256": "5146cfc084ea60cf29e9c42cca8371ad55ed665e8c849a84227e82289efaabd3",
+          "preview_bindings_valid": true,
+          "returned_files": 3,
+          "thumbnail_count": 3
+        },
+        {
+          "file": "after-exact-standard-1920.png",
+          "window": [
+            1920,
+            1080
+          ],
+          "sha256": "6c9a9e50437cc72b1f3972d251389c9e78bb9a42fd58c15bae79005320a3dfb9",
+          "preview_bindings_valid": true,
+          "returned_files": 2,
+          "thumbnail_count": 2
+        },
+        {
+          "file": "after-exact-owner-actions-1920.png",
+          "window": [
+            1920,
+            1080
+          ],
+          "sha256": "c56782f39db91b822dd1d794d53b5ae18e13144299ef168e9662e9f89532d7d3",
+          "preview_bindings_valid": true,
+          "returned_files": 2,
+          "thumbnail_count": 2
+        },
+        {
+          "file": "after-similar-standard-1920.png",
+          "window": [
+            1920,
+            1080
+          ],
+          "sha256": "9419dbe0d8d25c821190bdb82b41ca9e42c704388b977ab88511eb666154aa7a",
+          "preview_bindings_valid": true,
+          "returned_files": 3,
+          "thumbnail_count": 3
+        },
+        {
+          "file": "after-similar-light-table-1920.png",
+          "window": [
+            1920,
+            1080
+          ],
+          "sha256": "75f07ed54637c6b89335e263ef6a1e73fe0d2489163303f233ae31c1fd4febe9",
+          "preview_bindings_valid": true,
+          "returned_files": 3,
+          "thumbnail_count": 3
+        }
+      ]
+    }
+  ]
+}
