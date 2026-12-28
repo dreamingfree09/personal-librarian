@@ -1,0 +1,28 @@
+{
+  "mode": "before",
+  "python": "3.13.17",
+  "qt": "6.11.2",
+  "base_or_checkout": "7275bca9dc704c5168f50f5834b7ab551c03ff4a",
+  "schema": 10,
+  "source_bytes": {
+    "main_window.py": "8bb07087bb3e147e058aa207ec3092ab3bb1b66cc3eb9b2d2d0ea5a1b53bcc6e",
+    "quiet_archive.py": "a2c8e6d2e072d33eabecf7487ecfe13f0e27f4939977be769de56a483c8f83a8",
+    "capture_d2c.py": "52ec683bab89b907cb4ddd21249d1b35a652162d417acd547ec6ad183bdb010d",
+    "record_fixtures.py": "18cc0ba87c63525d056138a2f87e016a463d51d97fa260c942dd2cd089518b4e"
+  },
+  "database_unchanged": true,
+  "images": {
+    "before-decisions-1040.png": "89364ff76c1d6228bc68a1a9734abd216a8ded73154432acc75ae7755cbfc0a1",
+    "before-plans-1040.png": "05379c76662abdf57b740d7ddc08d2caa5b416eb074977dbc6a183aaccb29e8b",
+    "before-quarantine-1040.png": "bbd7d14f8f5e573a628ac8f10a68e86eef3273f7123d65ab85bcd63bed0dfbb8",
+    "before-backups-1040.png": "df22d40828d7de4eb7cb3bc30bf87c3562a3f587f45f152c712bee17087fded1",
+    "before-decisions-1280.png": "ddacf5dcb59218aace7fd728ddb8d54fe23a48a5564b229bb7df0ec6e6ceff41",
+    "before-plans-1280.png": "6b22441850033c943c300a1e06c7a8e6155fed93b4ad54224163a154c21a69c4",
+    "before-quarantine-1280.png": "61bfd413831a7d9a590358b65f3e5542c562aa35a790daf073bb7d45ea912708",
+    "before-backups-1280.png": "60a84877b3528a088ecb5e241d1d0f39ca2148e103afacdd357f2b315eb194a6",
+    "before-decisions-1920.png": "3ba007b7fa64d51a0ab07f1e2f071be8d9d131b9da981482973a13e2b1b9b1cd",
+    "before-plans-1920.png": "35ebb2b371bee0c96f3e8553dcc6b773ffb49c8144d2366c9cd72f8950d12c3b",
+    "before-quarantine-1920.png": "0dfd56f31772c6b4c896bed2c7d0f735fb0272c6223418998f5e0f21df750cf0",
+    "before-backups-1920.png": "7146b7377a607adee01a395b9d72112ce54fe405eb382be63f7f7ffe6107d95c"
+  }
+}
