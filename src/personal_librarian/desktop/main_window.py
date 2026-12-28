@@ -3,12 +3,13 @@
 from __future__ import annotations
 
 import base64
-import json
 from collections.abc import Callable
 from dataclasses import dataclass
+from functools import partial
+from html import escape
 from typing import Any
 
-from PySide6.QtCore import QByteArray, QObject, QRunnable, QSize, Qt, QThreadPool, Signal
+from PySide6.QtCore import QByteArray, QObject, QRunnable, QSize, QSignalBlocker, Qt, QThreadPool, Signal
 from PySide6.QtGui import QColor, QIcon, QKeySequence, QPixmap, QShortcut
 from PySide6.QtWidgets import (
     QAbstractItemView,
@@ -26,7 +27,6 @@ from PySide6.QtWidgets import (
     QMainWindow,
     QMessageBox,
     QPushButton,
-    QPlainTextEdit,
     QSplitter,
     QScrollArea,
     QSizePolicy,
@@ -37,7 +37,8 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from personal_librarian.desktop.quiet_archive import FlowLayout, apply_theme, text_label
+from personal_librarian.desktop.record_views import WARNINGS, Inspector, Metrics, cell_text, metrics, state
+from personal_librarian.desktop.quiet_archive import TOKENS, FlowLayout, apply_theme, text_label
 from personal_librarian.desktop.review_widgets import MemberPreview, review_metadata
 from personal_librarian.desktop.services import DesktopDataService
 from personal_librarian.desktop.library_page import LibraryPage
@@ -1333,14 +1334,21 @@ class ReviewPage(AsyncPage):
             self.refresh()
 
 
+def _read_record(generation: int, loader: Callable[[], Any]) -> tuple[int, Any, str]:
+    # Carry the same binding on success and failure using the existing Worker.
+    try:
+        return generation, loader(), ""
+    except Exception as exc:
+        return generation, None, str(exc) or type(exc).__name__
+
+
 class TablePage(AsyncPage):
     def __init__(
         self, service: DesktopDataService, title: str,
         loader: Callable[[], Any], rows: Callable[[Any], list[dict[str, Any]]],
         columns: tuple[tuple[str, str], ...], notice: str,
+        identity: str, filter_key: str, empty_message: str,
         detail_loader: Callable[[dict[str, Any]], Any] | None = None,
-        empty_message: str = "No records are available.",
-        stretch_column: int | None = None,
     ) -> None:
         super().__init__(service)
         self.loader = loader
@@ -1348,84 +1356,195 @@ class TablePage(AsyncPage):
         self.columns = columns
         self.detail_loader = detail_loader
         self.empty_message = empty_message
-        self.stretch_column = stretch_column
+        self.identity = identity
+        self.filter_key = filter_key
         self.rows: list[dict[str, Any]] = []
+        self._all_rows: list[dict[str, Any]] = []
+        self._generation = self._selection = 0
+        apply_theme(self)
+        self.setStyleSheet(self.styleSheet() + """
+            #quietArchive QFrame#recordCard, #quietArchive QTextEdit {
+                background: %(surface)s; color: %(ink)s; border: 1px solid %(line)s; border-radius: 10px;
+            }
+            #quietArchive QLabel#cardValue { font-size: 21px; font-weight: 600; color: %(accent)s; }
+            #quietArchive QLabel#cardTitle { font-weight: 600; }
+            #quietArchive QLabel#helpText, #quietArchive QLabel#pageTitle { padding: 0; }
+            #quietArchive QLabel#cardWarning { font-size: 21px; font-weight: 600; color: %(warning)s; }
+            #quietArchive QTextEdit:focus, #quietArchive QTabBar::tab:focus {
+                border: 2px solid %(focus)s;
+            }
+            #quietArchive QTabBar::tab { padding: 9px 11px; }
+            #quietArchive QTableWidget::item { padding: 4px; border-bottom: 1px solid %(line)s; }
+            #quietArchive QTableWidget::item:selected { background: %(selection)s; color: %(ink)s; }
+        """ % TOKENS)
         layout = QVBoxLayout(self)
-        heading = QLabel(title)
-        heading.setObjectName("pageTitle")
-        layout.addWidget(heading)
-        boundary = QLabel(notice)
-        boundary.setWordWrap(True)
-        boundary.setObjectName("boundaryNotice")
-        if title == "Quarantine":
-            boundary.setToolTip(
-                "This screen is read-only. It cannot quarantine or restore files."
-            )
-        layout.addWidget(boundary)
-        self.message = QLabel()
+        layout.setContentsMargins(22, 16, 22, 16)
+        layout.setSpacing(12)
+        layout.addWidget(text_label(title, name="pageTitle"))
+        layout.addWidget(text_label(notice, name="boundaryNotice"))
+        self.metrics = Metrics()
+        layout.addWidget(self.metrics)
+        filters = QHBoxLayout()
+        self.search = QLineEdit()
+        self.search.setPlaceholderText("Search loaded records")
+        self.search.setAccessibleName(title + " · search loaded records only")
+        self.search.setClearButtonEnabled(True)
+        self.category = QComboBox()
+        self.category.setAccessibleName(title + " · filter by " + filter_key)
+        self.category.setMinimumContentsLength(17)
+        self.category.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
+        filters.addWidget(self.search, 1)
+        filters.addWidget(self.category)
+        layout.addLayout(filters)
+        self.message = text_label("", name="helpText")
+        self.message.setAccessibleName("List status")
         layout.addWidget(self.message)
-        self.table = QTableWidget()
+        panes = QSplitter(Qt.Horizontal)
+        panes.setChildrenCollapsible(False)
+        self.table = QTableWidget(0, len(columns))
+        self.table.setAccessibleName(title + " records")
+        self.table.setTabKeyNavigation(False)  # Arrows navigate cells. Tab reaches the inspector.
+        self.table.setHorizontalHeaderLabels([label for _, label in columns])
         self.table.setEditTriggers(QAbstractItemView.NoEditTriggers)
         self.table.setSelectionBehavior(QAbstractItemView.SelectRows)
+        self.table.setSelectionMode(QAbstractItemView.SingleSelection)
+        self.table.setHorizontalScrollMode(QAbstractItemView.ScrollPerPixel)
+        self.table.setShowGrid(False)
+        self.table.verticalHeader().hide()
+        self.table.verticalHeader().setDefaultSectionSize(42)
+        self.table.horizontalHeader().setDefaultAlignment(Qt.AlignLeft | Qt.AlignVCenter)
+        self.table.horizontalHeader().setStretchLastSection(True)
+        self.table.setMinimumWidth(260)
         self.table.itemDoubleClicked.connect(
             lambda item: QApplication.clipboard().setText(item.text())
         )
+        self.inspector = Inspector(identity == "backup_id")
+        self.inspector.setMinimumWidth(300)
+        panes.addWidget(self.table)
+        panes.addWidget(self.inspector)
+        panes.setSizes([510, 390])
+        panes.setHandleWidth(12)
+        layout.addWidget(panes, 1)
+        layout.addWidget(text_label(
+            "Select a row to inspect it. Double-click a cell to copy it, or use Evidence for exact values.",
+            name="helpText",
+        ))
         self.table.itemSelectionChanged.connect(self._selection_changed)
-        layout.addWidget(self.table)
-        self.detail = QPlainTextEdit()
-        self.detail.setReadOnly(True)
-        self.detail.setPlaceholderText("Select a row to inspect its read-only detail and history.")
-        self.detail.setVisible(detail_loader is not None)
-        layout.addWidget(self.detail)
+        self.search.textChanged.connect(self._filter)
+        self.category.currentIndexChanged.connect(self._filter)
+
+    def _clear(self, message: str) -> None:
+        self._selection += 1
+        self.rows = self._all_rows = []
+        self.table.setRowCount(0)
+        self.metrics.hide()
+        self.search.setEnabled(False)
+        self.category.setEnabled(False)
+        self.inspector.clear_selection(message)
+        if self.identity == "backup_id":
+            self.inspector.health.setPlainText(message)
+        self.message.setText(message)
 
     def refresh(self) -> None:
-        self.message.setText("Loading…")
-        self.run_async(self.loader, self._loaded, lambda error: self.message.setText(error))
+        self._generation += 1
+        self._clear("Loading records…")
+        self.run_async(partial(_read_record, self._generation, self.loader), self._list_ready)
+
+    def _list_ready(self, result) -> None:
+        generation, report, error = result
+        if generation != self._generation:
+            return
+        if error:
+            self._clear("Could not load records. Use Refresh to try again.")
+            self.inspector.setCurrentIndex(0)
+            self.inspector.overview.setPlainText(error)
+            return
+        self._loaded(report)
 
     def _loaded(self, report: Any) -> None:
-        rows = self.row_adapter(report)
-        self.rows = rows
-        self.message.setText(
-            f"{len(rows)} records shown" if rows else self.empty_message
-        )
-        self.table.setColumnCount(len(self.columns))
-        self.table.setHorizontalHeaderLabels([label for _, label in self.columns])
-        self.table.setRowCount(len(rows))
-        for row_index, row in enumerate(rows):
-            for column, (key, _) in enumerate(self.columns):
-                value = row.get(key)
-                if key.endswith("_bytes") or key in {"total_bytes", "backup_database_size_bytes"}:
-                    displayed = format_bytes(value)
-                elif key in {"occurred_at", "created_at", "requested_at"}:
-                    displayed = display_timestamp(value)
-                elif key in {
-                    "status", "quarantine_state", "action", "canonical_scope", "backup_class"
-                }:
-                    displayed = owner_state_label(value, empty="—")
-                else:
-                    displayed = str(value if value is not None else "—")
-                cell = QTableWidgetItem(displayed)
-                cell.setToolTip(str(value or ""))
-                self.table.setItem(row_index, column, cell)
-        header = self.table.horizontalHeader()
-        header.setSectionResizeMode(QHeaderView.ResizeToContents)
-        if self.stretch_column is not None and self.columns:
-            header.setSectionResizeMode(self.stretch_column, QHeaderView.Stretch)
+        self._all_rows = self.row_adapter(report)
+        self.metrics.display(metrics(self.identity, self._all_rows, report))
+        self.metrics.show()
+        if self.identity == "backup_id":
+            self.inspector.show_health(report)
+        self.search.setEnabled(bool(self._all_rows))
+        self.category.setEnabled(bool(self._all_rows))
+        previous = self.category.currentData()
+        with QSignalBlocker(self.category):
+            self.category.clear()
+            self.category.addItem({"action": "All events", "backup_class": "All classes"}.get(
+                self.filter_key, "All statuses"))
+            for value in dict.fromkeys(r.get(self.filter_key) for r in self._all_rows):
+                if value is not None:
+                    self.category.addItem(state(value), value)
+            self.category.setCurrentIndex(max(0, self.category.findData(previous)))
+        self._filter()
+
+    def _filter(self) -> None:
+        self._selection += 1
+        query = self.search.text().strip().casefold()
+        choice = self.category.currentData()
+        self.rows = [
+            row for row in self._all_rows
+            if (choice is None or row.get(self.filter_key) == choice)
+            and (not query or any(query in f"{value} {cell_text(key, value)}".casefold()
+                                  for key, value in row.items() if value is not None))
+        ]
+        if self.rows:
+            noun = "record" if len(self._all_rows) == 1 else "records"
+            message = f"{len(self.rows)} of {len(self._all_rows)} loaded {noun}"
+        elif self._all_rows:
+            message = "No matches in these records. Clear the search or change the filter."
+        else:
+            message = self.empty_message
+        self.message.setText(message)
+        self.inspector.clear_selection("Select a row for details." if self.rows else message)
+        with QSignalBlocker(self.table):
+            self.table.setRowCount(0)
+            self.table.setRowCount(len(self.rows))
+            for i, row in enumerate(self.rows):
+                for j, (key, _) in enumerate(self.columns):
+                    value = row.get(key)
+                    cell = QTableWidgetItem(cell_text(key, value))
+                    if value is not None:
+                        cell.setToolTip("<pre>" + escape(str(value)) + "</pre>")
+                    if key in {"status", "quarantine_state"} and value in WARNINGS:
+                        cell.setForeground(QColor(TOKENS["warning"]))
+                    self.table.setItem(i, j, cell)
+            self.table.resizeColumnsToContents()
+            for j in range(len(self.columns)):
+                self.table.setColumnWidth(j, min(230, self.table.columnWidth(j)))
+            self.table.horizontalScrollBar().setValue(0)
+        if self.rows:
+            self.table.setCurrentCell(0, 0)
 
     def _selection_changed(self) -> None:
+        self._selection += 1
+        index = self.table.currentRow()
+        if not self.table.selectedItems() or not 0 <= index < len(self.rows):
+            self.inspector.clear_selection("Select a row for details.")
+            return
+        row = self.rows[index]
         if self.detail_loader is None:
+            self.inspector.show_record(self.identity, row)
             return
-        row = self.table.currentRow()
-        if not 0 <= row < len(self.rows):
+        self.inspector.show_record(self.identity, row, note="Loading details…")
+        self.run_async(partial(_read_record, self._selection, partial(self.detail_loader, dict(row))),
+                       self._detail_ready)
+
+    def _detail_ready(self, result) -> None:
+        selection, value, error = result
+        if selection != self._selection:
             return
-        self.detail.setPlainText("Loading detail…")
-        self.run_async(
-            lambda: self.detail_loader(self.rows[row]),
-            lambda value: self.detail.setPlainText(
-                json.dumps(value, indent=2, ensure_ascii=False, default=str)
-            ),
-            lambda error: self.detail.setPlainText(error),
-        )
+        row = self.rows[self.table.currentRow()]
+        if error:
+            self.inspector.show_record(self.identity, row, note="Details unavailable. " + error)
+        elif not isinstance(value, dict) or value.get(self.identity) != row[self.identity]:
+            self.inspector.show_record(self.identity, row, note="Record identity mismatch. Refresh the list.")
+        elif any(value.get(key) != row.get(key) for key in ("status", "quarantine_state")):
+            self.inspector.show_record(self.identity, row, note="Status changed. Refresh the list.")
+        else:
+            self.inspector.show_record(self.identity, row, value)
 
 
 class BackupPage(TablePage):
@@ -1436,16 +1555,10 @@ class BackupPage(TablePage):
              ("backup_database_size_bytes", "Size"), ("status", "Verification"),
              ("backup_id", "Backup ID"), ("backup_sha256", "SHA-256"),
              ("manifest_path", "Manifest path")),
-            "Read-only backup and disaster-recovery visibility. Catalogue restore is unavailable here.",
+            "Read only · Accepted manifests describe past checks. See Health for recovery evidence. Restore is unavailable.",
+            identity="backup_id", filter_key="backup_class",
             empty_message="No verified catalogue backups are currently listed.",
-            stretch_column=1,
         )
-
-    def _loaded(self, report: Any) -> None:
-        super()._loaded(report)
-        for column, width in ((4, 175), (5, 190), (6, 240)):
-            self.table.horizontalHeader().setSectionResizeMode(column, QHeaderView.Interactive)
-            self.table.setColumnWidth(column, width)
 
     @staticmethod
     def _rows(report: dict[str, Any]) -> list[dict[str, Any]]:
@@ -1526,30 +1639,30 @@ class MainWindow(QMainWindow):
                  ("reason", "Reason"), ("related_event_id", "Related event")),
                 "Append-only history. Historical decisions cannot be edited or deleted here.",
                 empty_message="No owner decisions recorded yet.",
-                stretch_column=7,
+                identity="event_id", filter_key="action",
             ),
             TablePage(
                 service, "Plans", lambda: service.plans(limit=50), lambda value: value["plans"],
-                (("plan_id", "Plan ID"), ("policy", "Policy"), ("status", "Status"),
+                (("status", "Status"), ("action_type", "Operation"), ("policy", "Policy"), ("plan_id", "Plan ID"),
                  ("context_type", "Context"), ("context_id", "Context ID"),
                  ("item_count", "Items"), ("total_bytes", "Bytes"),
                  ("destination_root", "Destination")),
-                "Read-only dry-run plan visibility. Generic plan execution is unavailable.",
+                "Read only · Proposals describe intended changes. Passing checks does not mean a plan ran.",
                 detail_loader=lambda row: service.plan(str(row["plan_id"])),
                 empty_message="No action plans currently exist.",
-                stretch_column=1,
+                identity="plan_id", filter_key="status",
             ),
             TablePage(
                 service, "Quarantine", lambda: service.quarantine(limit=100),
                 lambda value: value["executions"],
-                (("execution_id", "Execution"), ("status", "Result"),
+                (("status", "Result"), ("requested_at", "Requested"), ("execution_id", "Execution"),
                  ("quarantine_state", "State"), ("source_path", "Original path"),
                  ("destination_path", "Quarantine path"), ("sha256", "SHA-256"),
                  ("failure_reason", "Recovery / failure")),
-                "Read-only execution history. Quarantine and restore remain CLI-only.",
+                "Read only · Past operations and recovery warnings. This view cannot move or restore files.",
                 detail_loader=lambda row: service.quarantine_detail(str(row["execution_id"])),
                 empty_message="No quarantine history exists.",
-                stretch_column=6,
+                identity="execution_id", filter_key="status",
             ),
             BackupPage(service),
         ]
@@ -1594,10 +1707,8 @@ class MainWindow(QMainWindow):
     def _section_changed(self, index: int) -> None:
         if index < 0:
             return
-        # Responsive prototype pages may ignore hidden pages' size
-        # hints. Keep legacy pages' normal minimum sizing when they are active.
-        policy = QSizePolicy.Ignored if index in (0, 1, 2, 3) else QSizePolicy.Preferred
-        self.stack.setSizePolicy(policy, policy)
+        # Size all eight responsive sections independently of hidden pages.
+        self.stack.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Ignored)
         self.stack.setCurrentIndex(index)
         self.statusBar().showMessage(
             f"{self.SECTION_NAMES[index]} · "
